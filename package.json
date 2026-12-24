@@ -1,0 +1,21 @@
+{
+  "name": "beitaar",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build --base=./ --outDir docs",
+    "test": "node --test tests/*.test.js",
+    "preview": "vite preview --host 127.0.0.1 --outDir docs"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "1.4.0",
+    "three": "0.180.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.62.1",
+    "vite": "7.3.8"
+  }
+}
