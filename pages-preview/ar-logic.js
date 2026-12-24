@@ -12,25 +12,44 @@ export function palmAnchor(s,r,w,h,mirror) {
  const p=mapHand({x:s.palmX??s.x,y:s.palmY??s.y},r,w,h,mirror)
  return {x:Math.max(.14,Math.min(.86,p.x)),y:Math.max(.19,Math.min(.81,p.y-.12))}
 }
-// Phase gated: all other gestures are inert, even after summoning.
+// Camera crop and mirror are shared by the palm support point and all finger
+// occlusion landmarks. Unlike the model target, the mask is never clamped.
+export function palmContact(s,r,w,h,mirror){
+ const project=(x,y,z=0)=>({x:(r.x+(mirror?x:1-x)*r.w)/w,y:(r.y+y*r.h)/h,z})
+ const palm=project(s.palmX??s.x,s.palmY??s.y)
+ const fingers=s.landmarks?.length===21?s.landmarks.map(p=>project(...p)):[]
+ const depth=fingers.length?[0,5,9,13,17].reduce((a,i)=>a+fingers[i].z,0)/5:0
+ return {...palm,fingers,depth,span:Math.max(0,(s.palmSpan||0)*Math.max(r.w,r.h)),spanSource:s.palmSpan||0}
+}
+// Phase gated: only a classified open palm can summon; the geometric
+// continuation is permitted solely for a car already in the palm.
 export function handAction(action,phase){
  if(action==='palm')return phase==='idle'?'summon':phase==='car'?'control':null
+ if(action==='adjust')return phase==='car'?'control':null
  return phase==='car'&&action==='fist'?'fireworks':null
 }
 export function makeTrigger(emit) {
- let candidate='',since=0,last=-Infinity,latched='',lastSeen=-Infinity
+ let candidate='',since=0,last=-Infinity,latched='',lastSeen=-Infinity,lastPalm=-Infinity
  return (s,time)=>{
-  const kind=s?.pose==='Open_Palm'?'palm':s?.pose==='Closed_Fist'?'fist':''
+  const pose=s?.pose||''
+  const kind=pose==='Open_Palm'?'palm':pose==='Closed_Fist'?'fist':
+    (!pose||pose==='None')&&validPalm(s)&&s.openness>=.62&&!s.point&&!s.grip&&!s.ambiguous?'adjust':''
   if(time-last>300||time<last){candidate='';since=time}
-  if(time-lastSeen>650)latched=''
+  if(time-lastSeen>650){latched='';lastPalm=-Infinity}
   last=time
   if(!s){candidate='';return}
   lastSeen=time
   if(kind!==candidate){candidate=kind;since=time}
-  if(time-since<(kind==='fist'?200:150))return
-  if(kind==='palm'){latched=kind;emit('palm',s);return}
-  if(kind==='fist'&&kind!==latched){latched=kind;emit('fist',s)}
-  else if(!kind)latched=''
+  if(kind==='palm'){
+   if(time-since>=150||time-lastPalm<350){lastPalm=time;latched='palm';emit('palm',s)}
+   return
+  }
+  if(kind==='adjust'){
+   if(time-lastPalm<350){lastPalm=time;emit('adjust',s)}
+   return
+  }
+  if(kind==='fist'&&time-since>=200&&latched!=='fist'){latched='fist';lastPalm=-Infinity;emit('fist',s)}
+  else if(!kind&&time-since>=150){latched='';lastPalm=-Infinity}
  }
 }
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v))

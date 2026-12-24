@@ -14,8 +14,22 @@ const selected=()=>cars.find(c=>c.id===$('model').value)
 if(cars.some(c=>c.id==='r7-2024'))$('model').value='r7-2024'
 let view
 try{view=createAR(canvas,video)}catch(e){$('status').textContent='此浏览器不支持 WebGL，请使用较新的系统浏览器。';throw e}
-let cameraSession=null,modelAbort=null,loaded=null,recorder=null,recordStream=null,recordUrl=null,recordStarted=0,recTimer=0,recording=false,finalizing=false,live=false,preview=false
+let cameraSession=null,modelAbort=null,loaded=null,recorder=null,recordStream=null,recordUrl=null,recordStarted=0,recTimer=0,recording=false,finalizing=false,live=false,preview=false,modelState='idle',modelProgress=''
 const status=s=>{$('status').textContent=s}
+const modelReady=()=>view.ready&&loaded===selected()?.id
+const liveReady=()=>live&&modelReady()&&cameraSession?.gestureState==='ready'
+function readiness(){
+ const model=modelReady()?'车型已就绪':modelState==='error'?'车型加载失败，请重新选择车型':'加载车型'+(modelProgress?' · '+modelProgress:'…')
+ if(live){
+  const state=cameraSession?.gestureState
+  if(liveReady())status('手势就绪：张掌召唤，五指控车，握拳倒数')
+  else{
+   const g=state==='ready'?'手势已初始化':state==='error'?'手势识别不可用，请关闭相机重试或使用效果预览':'启动本地手势识别'+(cameraSession?.gestureProgress?' · '+cameraSession.gestureProgress:'…')
+   status(model+'；'+g)
+  }
+ }else if(preview)status(modelReady()?'粒子车就绪 · 点击召唤':model)
+ sync()
+}
 function sync(){
  $('summon').textContent='召唤 '+(selected()?.model||'爱车')
  $('start').disabled=!!cameraSession||recording;$('stop').disabled=!cameraSession
@@ -23,52 +37,51 @@ function sync(){
  $('demo').disabled=!!cameraSession||recording
  $('summon').disabled=!view.ready||loaded!==selected()?.id||!preview||view.phase!=='idle'
  $('burst').disabled=!preview||!view.ready||loaded!==selected()?.id||view.phase!=='car'
- $('record').disabled=finalizing||(!recording&&(!live||!view.ready||loaded!==selected()?.id||!canvas.captureStream||!window.MediaRecorder))
+ $('record').disabled=finalizing||(!recording&&(!liveReady()||!canvas.captureStream||!window.MediaRecorder))
 }
 async function load(){
  const car=selected()
- if(loaded===car.id)return true
- modelAbort?.abort();const c=new AbortController();modelAbort=c;loaded=null;view.reset();sync()
- status('加载 '+car.full+' 粒子模型…')
+ if(loaded===car.id){modelState='ready';readiness();return true}
+ modelAbort?.abort();const c=new AbortController();modelAbort=c;loaded=null;modelState='loading';modelProgress='';view.reset();readiness()
  try{
-  const data=await loadModel(car,c.signal,p=>{if(c===modelAbort)status('加载车型 · '+Math.floor(p*100)+'%')})
+  const data=await loadModel(car,c.signal,p=>{if(c===modelAbort){modelProgress=Math.floor(p*100)+'%';readiness()}})
   if(c!==modelAbort||c.signal.aborted)return false
-  view.setModel(data,car);loaded=car.id
-  status(live?'粒子车就绪 · 张开手掌召唤':'粒子车就绪 · 点击召唤')
+  view.setModel(data,car);loaded=car.id;modelState='ready';readiness()
   return true
- }catch(e){if(c===modelAbort&&!c.signal.aborted)status('车型加载失败，请重试');return false}
+ }catch(e){if(c===modelAbort&&!c.signal.aborted){modelState='error';readiness()};return false}
  finally{sync()}
 }
 function trackStop(stream){stream?.getTracks().forEach(t=>t.stop())}
 function stop(){
  const session=cameraSession;cameraSession=null;live=false
  if(session){clearTimeout(session.loop);clearTimeout(session.timeout);session.worker?.terminate();trackStop(session.stream)}
- modelAbort?.abort();modelAbort=null;video.pause();video.srcObject=null;view.reset();view.cameraMode(false,false);preview=false
+ modelAbort?.abort();modelAbort=null;modelState='idle';modelProgress='';video.pause();video.srcObject=null;view.reset();view.cameraMode(false,false);preview=false
  if(recording)stopRecording()
  $('sourceBadge').textContent='相机未开启';status('相机已关闭');sync()
 }
 function gesture(session){
- if(!window.Worker||!window.createImageBitmap){status('相机已开启 · 手势不支持，可关闭相机使用效果预览');return}
+ session.gestureState='loading';session.gestureProgress='';readiness()
+ if(!window.Worker||!window.createImageBitmap){session.gestureState='error';readiness();return}
  let worker
  try{worker=new Worker(new URL('../src/gesture-worker.js',import.meta.url),{type:'module'})}
- catch{status('相机已开启 · 手势加载失败，可关闭相机使用效果预览');return}
+ catch{session.gestureState='error';readiness();return}
  session.worker=worker;let busy=false,last=-1
  const trigger=makeTrigger((action,s)=>{
-  if(cameraSession!==session||!live||loaded!==selected()?.id)return
+  if(cameraSession!==session||!liveReady())return
   const command=handAction(action,view.phase)
   if(command==='summon')summon(view.transform(s),s)
   else if(command==='control')view.control(s)
   else if(command==='fireworks')fireworks()
  })
  function fail(){
-  if(cameraSession!==session)return
-  clearTimeout(session.loop);clearTimeout(session.timeout);worker.terminate()
-  status('相机仍可录像 · 手势识别不可用，可关闭相机使用效果预览')
+  if(cameraSession!==session||session.gestureState==='error')return
+  session.gestureState='error';clearTimeout(session.loop);clearTimeout(session.timeout);worker.terminate();readiness()
  }
  worker.onerror=worker.onmessageerror=fail
  const capture=async()=>{
-  if(cameraSession!==session)return
-  session.loop=setTimeout(capture,80)
+  if(cameraSession!==session||session.gestureState!=='ready')return
+  // One inference in flight, at most 25 fps. Avoid the previous 80 ms sampling ceiling.
+  session.loop=setTimeout(capture,40)
   if(busy||video.readyState<2||last===video.currentTime)return
   busy=true;last=video.currentTime
   try{
@@ -82,15 +95,15 @@ function gesture(session){
     if(tmp.width!==rw||tmp.height!==rh){tmp.width=rw;tmp.height=rh}
     tmp.getContext('2d').drawImage(video,0,0,rw,rh);frame=await createImageBitmap(tmp)
    }
-   if(cameraSession!==session){frame.close();return}
+   if(cameraSession!==session||session.gestureState!=='ready'){frame.close();return}
    worker.postMessage({frame,time:performance.now()},[frame])
   }catch{fail()}
  }
  worker.onmessage=({data})=>{
   if(cameraSession!==session)return
   if(data.error)return fail()
-  if(data.stage){status('启动本地手势识别 · '+(data.percent!=null?data.percent+'%':'初始化'));return}
-  if(data.ready){clearTimeout(session.timeout);status('手势就绪：张掌召唤，五指控车，握拳倒数');capture();return}
+  if(data.stage){session.gestureProgress=data.percent!=null?data.percent+'%':'初始化';readiness();return}
+  if(data.ready){clearTimeout(session.timeout);session.gestureState='ready';readiness();capture();return}
   busy=false
   trigger(performance.now()-data.time>300?null:data.sample,data.time)
  }
@@ -100,7 +113,7 @@ function gesture(session){
 async function start(){
  if(cameraSession)return
  if(!navigator.mediaDevices?.getUserMedia){status('摄像头仅支持 HTTPS 或本机地址，请使用安全连接。');return}
- const session={};cameraSession=session;preview=false;view.reset();view.cameraMode(false,false);sync()
+ const session={gestureState:'loading'};cameraSession=session;preview=false;view.reset();view.cameraMode(false,false);sync()
  status('等待相机权限…')
  try{
   const stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:$('facing').value},width:{ideal:1280},height:{ideal:720},frameRate:{ideal:30,max:30}}})
@@ -120,7 +133,7 @@ async function start(){
 }
 async function demo(){preview=true;view.cameraMode(false,true);$('sourceBadge').textContent='效果预览 · 非实拍';if(await load())summon()}
 function summon(p,s){
- if(!live&&!preview||loaded!==selected()?.id||live&&!s)return
+ if(!live&&!preview||!modelReady()||live&&(!s||!liveReady()))return
  if(view.summon(p,s)){
   status('爱车已召唤 · 转动手掌旋转，收放五指或前后移动缩放，握拳倒数');sync()
  }
@@ -135,7 +148,7 @@ function stopRecording(){if(recorder?.state==='recording'){finalizing=true;recor
 function startRecording(){
  if(recording){stopRecording();return}
  if(finalizing)return
- if(!live||!canvas.captureStream||!window.MediaRecorder){status('浏览器不支持合成录像，请使用系统录屏');return}
+ if(!liveReady()||!canvas.captureStream||!window.MediaRecorder){status('浏览器不支持合成录像，请使用系统录屏');return}
  const types=['video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm']
  const mime=types.find(t=>MediaRecorder.isTypeSupported(t))
  try{
@@ -160,7 +173,7 @@ function startRecording(){
  }catch(e){trackStop(recordStream);recordStream=null;status('当前浏览器不能录制，请用系统录屏')}
 }
 $('start').onclick=start;$('stop').onclick=stop;$('demo').onclick=demo;$('summon').onclick=()=>summon();$('burst').onclick=()=>{if(preview)fireworks()}
-$('reset').onclick=()=>{view.reset();status('特效已清空 · 重新召唤');sync()}
+$('reset').onclick=()=>{view.reset();if(live&&!liveReady())readiness();else{status('特效已清空 · 重新召唤');sync()}}
 $('format').onchange=size;$('model').onchange=()=>{sync();if(live||preview)load()}
 $('record').onclick=startRecording
 canvas.addEventListener('pointerdown',e=>{if(!preview)return;const r=canvas.getBoundingClientRect();const p={x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height};view.place(p);if(view.phase==='idle')summon(p)})

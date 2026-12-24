@@ -66,7 +66,11 @@ export function handMetrics(category, points, world, width, height) {
   const palmSpan=palm/Math.max(width,height)
   const across={x:joints[17].x-joints[5].x,y:joints[17].y-joints[5].y,z:joints[17].z-joints[5].z}
   const along={x:joints[9].x-joints[0].x,y:joints[9].y-joints[0].y,z:joints[9].z-joints[0].z}
-  const palmYaw=Math.atan2(across.z*Math.sign(across.x||1),Math.max(1e-6,Math.hypot(across.x,across.y)))
+  // Measure across-axis depth relative to the wrist direction instead of
+  // multiplying by sign(across.x), which flips at an edge-on palm.
+  const alongXY=Math.max(1e-6,Math.hypot(along.x,along.y))
+  const acrossHorizontal=(-along.y*across.x+along.x*across.y)/alongXY
+  const palmYaw=Math.atan2(across.z,acrossHorizontal)
   const palmPitch=Math.atan2(along.z,Math.max(1e-6,Math.hypot(along.x,along.y)))
   const palmRoll=Math.atan2(pixels[9].x-pixels[0].x,-(pixels[9].y-pixels[0].y))
   const mid={x:0,y:0,z:0}
@@ -78,6 +82,7 @@ export function handMetrics(category, points, world, width, height) {
   return {
     pose: classify(category, states), x, y, thumbX, thumbY, tips, palmX,palmY,
     pinch, openness, point, grip, palmSpan, fingerSpread, palmYaw, palmPitch, palmRoll,
+    landmarks:points.map(p=>[clamp(1-p.x),clamp(p.y),p.z??0]),
     ambiguous: index > .7 && rest[0] > .7 && rest[1] < .35 && rest[2] < .35
   }
 }

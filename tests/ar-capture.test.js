@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {coverRect,mapHand,makeTrigger,phaseAt,palmAnchor,scatterDuration,handAction,palmControlFrame,stardustFrame,finaleMotion} from '../pages-preview/ar-logic.js'
+import {coverRect,mapHand,makeTrigger,phaseAt,palmAnchor,scatterDuration,handAction,palmControlFrame,stardustFrame,finaleMotion,palmContact} from '../pages-preview/ar-logic.js'
 test('camera crop maps rear and mirrored front coordinates correctly',()=>{
  const r=coverRect(1280,720,720,1280)
  assert.equal(r.h,1280);assert.ok(r.x<0)
@@ -78,4 +78,23 @@ test('each blessing gathers independently and remains completely stationary',()=
  assert.equal(second.caption,1);assert.ok(second.wish>0&&second.wish<1)
  assert.deepEqual([held.caption,held.wish],[1,1])
  assert.deepEqual([later.caption,later.wish],[1,1])
+})
+
+test('temporary palm classifier uncertainty does not interrupt established five-finger control',()=>{
+ const s={pose:'Open_Palm',palmSpan:.16,fingerSpread:1.3,palmYaw:.1,palmPitch:.2,palmRoll:0,openness:.86}
+ const out=[],trigger=makeTrigger((a,x)=>out.push(a))
+ trigger(s,0);trigger(s,170);trigger({...s,pose:'',palmRoll:.1},215)
+ trigger({...s,pose:'Pointing_Up',point:true},260);trigger({...s,pose:'Closed_Fist',openness:.1},300);trigger({...s,pose:'Closed_Fist',openness:.1},520)
+ assert.deepEqual(out,['palm','adjust','fist'])
+ assert.equal(handAction('adjust','idle'),null)
+ assert.equal(handAction('adjust','car'),'control')
+})
+test('palm contact uses the actual cropped camera coordinates and preserves the unclamped finger geometry',()=>{
+ const r=coverRect(1280,720,720,1280)
+ const s={palmX:.55,palmY:.6,palmSpan:.12,landmarks:Array.from({length:21},(_,i)=>[.50+i*.002,.6,-.02])}
+ const a=palmContact(s,r,720,1280,true)
+ assert.ok(Math.abs(a.x-(r.x+.55*r.w)/720)<1e-8)
+ assert.equal(a.y,.6)
+ assert.equal(a.fingers.length,21)
+ assert.ok(a.fingers[0].x<a.x)
 })
