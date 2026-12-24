@@ -14,7 +14,7 @@ const selected=()=>cars.find(c=>c.id===$('model').value)
 if(cars.some(c=>c.id==='r7-2024'))$('model').value='r7-2024'
 let view
 try{view=createAR(canvas,video)}catch(e){$('status').textContent='此浏览器不支持 WebGL，请使用较新的系统浏览器。';throw e}
-let cameraSession=null,modelAbort=null,loaded=null,recorder=null,recordStream=null,recordUrl=null,recordStarted=0,recTimer=0,recording=false,finalizing=false,live=false,preview=false,modelState='idle',modelProgress=''
+let cameraSession=null,modelAbort=null,loaded=null,recorder=null,recordStream=null,recordUrl=null,partialUrl=null,activeTake=null,recordStarted=0,recTimer=0,recording=false,finalizing=false,live=false,preview=false,modelState='idle',modelProgress=''
 const status=s=>{$('status').textContent=s}
 const modelReady=()=>view.ready&&loaded===selected()?.id
 const liveReady=()=>live&&modelReady()&&cameraSession?.gestureState==='ready'
@@ -32,9 +32,9 @@ function readiness(){
 }
 function sync(){
  $('summon').textContent='召唤 '+(selected()?.model||'爱车')
- $('start').disabled=!!cameraSession||recording;$('stop').disabled=!cameraSession
- $('facing').disabled=!!cameraSession||recording;$('format').disabled=recording;$('model').disabled=recording
- $('demo').disabled=!!cameraSession||recording
+ $('start').disabled=!!cameraSession||recording||finalizing;$('stop').disabled=!cameraSession
+ $('facing').disabled=!!cameraSession||recording||finalizing;$('format').disabled=recording||finalizing;$('model').disabled=recording||finalizing
+ $('demo').disabled=!!cameraSession||recording||finalizing
  $('summon').disabled=!view.ready||loaded!==selected()?.id||!preview||view.phase!=='idle'
  $('burst').disabled=!preview||!view.ready||loaded!==selected()?.id||view.phase!=='car'
  $('record').disabled=finalizing||(!recording&&(!liveReady()||!canvas.captureStream||!window.MediaRecorder))
@@ -52,12 +52,12 @@ async function load(){
  finally{sync()}
 }
 function trackStop(stream){stream?.getTracks().forEach(t=>t.stop())}
-function stop(){
- const session=cameraSession;cameraSession=null;live=false
+function stop(reason=''){
+ const session=cameraSession,wasRecording=!!activeTake;cameraSession=null;live=false
  if(session){clearTimeout(session.loop);clearTimeout(session.timeout);session.worker?.terminate();trackStop(session.stream)}
  modelAbort?.abort();modelAbort=null;modelState='idle';modelProgress='';video.pause();video.srcObject=null;view.reset();view.cameraMode(false,false);preview=false
- if(recording)stopRecording()
- $('sourceBadge').textContent='相机未开启';status('相机已关闭');sync()
+ if(wasRecording)stopRecording(reason)
+ $('sourceBadge').textContent='相机未开启';if(!wasRecording)status(reason.replace(/，录像中断$/,'')||'相机已关闭');sync()
 }
 function gesture(session){
  session.gestureState='loading';session.gestureProgress='';readiness()
@@ -121,7 +121,7 @@ async function start(){
   session.stream=stream
   const track=stream.getVideoTracks()[0]
   if(!track)throw Error('无相机')
-  track.addEventListener('ended',()=>{if(cameraSession===session){stop();status('相机已断开')}})
+  track.addEventListener('ended',()=>{if(cameraSession===session)stop('相机已断开，录像中断')})
   const facing=track.getSettings().facingMode,mirror=facing==='user'||(!facing&&$('facing').value==='user')
   view.cameraMode(mirror);video.srcObject=stream;await video.play()
   if(cameraSession!==session)return
@@ -144,40 +144,85 @@ function fireworks(){
  }
 }
 function size(){const landscape=$('format').value==='landscape';$('viewfinder').classList.toggle('landscape',landscape);view.resize(landscape?1280:720,landscape?720:1280)}
-function stopRecording(){if(recorder?.state==='recording'){finalizing=true;recorder.stop();}clearInterval(recTimer);recording=false;$('record').classList.remove('recording');$('record').innerHTML='<i></i>录制合成视频';$('liveRec').hidden=true;sync()}
+function endRecordUI(){
+ clearInterval(recTimer);recording=false;$('record').classList.remove('recording');$('record').innerHTML='<i></i>录制合成视频';$('liveRec').hidden=true
+}
+function finishTake(t){
+ if(t.finished)return
+ t.finished=true;clearTimeout(t.watchdog);trackStop(t.stream)
+ if(recordStream===t.stream)recordStream=null
+ if(activeTake!==t)return
+ activeTake=null;recorder=null;finalizing=false;endRecordUI()
+ const keep=recordUrl?' · 上次成功录像仍可保存':''
+ try{
+  const type=t.recorder.mimeType||t.mime||'video/webm',blob=new Blob(t.chunks,{type})
+  const ext=type.includes('mp4')?'mp4':'webm'
+  if(t.issue||!t.stopRequested){
+   const issue=t.issue||'录像意外中断'
+   if(blob.size){
+    const next=URL.createObjectURL(blob),old=partialUrl;partialUrl=next
+    const a=$('partialDownload');a.href=next;a.download=t.name+'-可能不完整.'+ext;a.hidden=false
+    if(old)URL.revokeObjectURL(old)
+   }
+   status(issue+(blob.size?' · 可尝试保存中断片段':'')+keep);sync();return
+  }
+  if(!blob.size){status('录像为空，请重新录制'+keep);sync();return}
+  // A failed/empty attempt must never invalidate the last successful clip.
+  // Only replace it after this normal stop has produced a nonempty Blob.
+  const next=URL.createObjectURL(blob),old=recordUrl;recordUrl=next
+  const a=$('download');a.href=next;a.download=t.name+'.'+ext;a.textContent='保存录像 ↓';a.hidden=false
+  if(old)URL.revokeObjectURL(old)
+  status('录像已完成 · 点击保存录像')
+ }catch(e){status('本次录像保存失败，请重新录制'+keep)}
+ sync()
+}
+function stopRecording(reason=''){
+ const t=activeTake;if(!t||t.finished)return
+ if(reason&&!t.issue)t.issue=reason
+ if(t.stopRequested){if(t.issue){status(t.issue+' · 正在处理录像');if(!t.watchdog)t.watchdog=setTimeout(()=>finishTake(t),5000)}return}
+ t.stopRequested=true;finalizing=true;endRecordUI();sync()
+ if(t.issue)status(t.issue+' · 正在处理录像')
+ try{if(t.recorder.state!=='inactive')t.recorder.stop()}
+ catch(e){t.issue=t.issue||'录像中断';finishTake(t);return}
+ // Normal encoders may need time to flush. A recorder error is expected to
+ // deliver dataavailable/stop; recover the UI if a broken implementation does not.
+ if(t.issue&&!t.finished)t.watchdog=setTimeout(()=>finishTake(t),5000)
+}
 function startRecording(){
  if(recording){stopRecording();return}
  if(finalizing)return
  if(!liveReady()||!canvas.captureStream||!window.MediaRecorder){status('浏览器不支持合成录像，请使用系统录屏');return}
  const types=['video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm']
  const mime=types.find(t=>MediaRecorder.isTypeSupported(t))
+ let t
  try{
-  const chunks=[];recordStream=canvas.captureStream(30)
-  const localStream=recordStream
-  recorder=new MediaRecorder(localStream,mime?{mimeType:mime,videoBitsPerSecond:6000000}:{videoBitsPerSecond:6000000})
-  const local=recorder
-  local.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)}
-  local.onstop=()=>{
-   trackStop(localStream);if(recordStream===localStream)recordStream=null;finalizing=false;sync()
-   if(recordUrl)URL.revokeObjectURL(recordUrl)
-   const type=local.mimeType||mime||'video/webm',blob=new Blob(chunks,{type})
-   if(!blob.size){status('录像为空，请重新录制');return}
-   recordUrl=URL.createObjectURL(blob);const ext=type.includes('mp4')?'mp4':'webm'
-   $('download').href=recordUrl;$('download').download='beitaar-'+(selected()?.id||'car')+'-'+new Date().toISOString().replace(/[:.]/g,'-')+'.'+ext;$('download').hidden=false
-   status('录像已完成 · 点击保存录像')
+  recordStream=canvas.captureStream(30)
+  const local=new MediaRecorder(recordStream,mime?{mimeType:mime,videoBitsPerSecond:6000000}:{videoBitsPerSecond:6000000})
+  recorder=local
+  t={recorder:local,stream:recordStream,mime,chunks:[],issue:'',finished:false,stopRequested:false,name:'beitaar-'+(selected()?.id||'car')+'-'+new Date().toISOString().replace(/[:.]/g,'-')}
+  activeTake=t
+  local.ondataavailable=e=>{if(!t.finished&&e.data?.size)t.chunks.push(e.data)}
+  local.onstop=()=>finishTake(t)
+  local.onerror=()=>{
+   if(activeTake!==t||t.finished)return
+   stopRecording('录像失败')
   }
-  local.onerror=()=>{stopRecording();status('录像失败，请尝试系统录屏')}
-  local.start(300);recording=true;recordStarted=performance.now();$('download').hidden=true
+  local.start(300);recording=true;recordStarted=performance.now()
+  // Keep the previous download reachable until the new file is confirmed.
+  if(recordUrl)$('download').textContent='保存上次成功录像 ↓'
   $('record').classList.add('recording');$('record').innerHTML='<i></i>停止录制';$('liveRec').hidden=false;$('duration').textContent='00:00'
-  recTimer=setInterval(()=>{const t=Math.floor((performance.now()-recordStarted)/1000);$('duration').textContent=String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')},250);sync()
- }catch(e){trackStop(recordStream);recordStream=null;status('当前浏览器不能录制，请用系统录屏')}
+  recTimer=setInterval(()=>{const elapsed=Math.floor((performance.now()-recordStarted)/1000);$('duration').textContent=String(Math.floor(elapsed/60)).padStart(2,'0')+':'+String(elapsed%60).padStart(2,'0')},250);sync()
+ }catch(e){
+  if(t)t.finished=true;activeTake=null;recorder=null;trackStop(recordStream);recordStream=null;finalizing=false;endRecordUI();sync()
+  status('当前浏览器不能录制，请用系统录屏'+(recordUrl?' · 上次成功录像仍可保存':''))
+ }
 }
-$('start').onclick=start;$('stop').onclick=stop;$('demo').onclick=demo;$('summon').onclick=()=>summon();$('burst').onclick=()=>{if(preview)fireworks()}
+$('start').onclick=start;$('stop').onclick=()=>stop();$('demo').onclick=demo;$('summon').onclick=()=>summon();$('burst').onclick=()=>{if(preview)fireworks()}
 $('reset').onclick=()=>{view.reset();if(live&&!liveReady())readiness();else{status('特效已清空 · 重新召唤');sync()}}
 $('format').onchange=size;$('model').onchange=()=>{sync();if(live||preview)load()}
 $('record').onclick=startRecording
 canvas.addEventListener('pointerdown',e=>{if(!preview)return;const r=canvas.getBoundingClientRect();const p={x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height};view.place(p);if(view.phase==='idle')summon(p)})
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&cameraSession)stop()})
-window.addEventListener('pagehide',()=>{stop();modelAbort?.abort();view.dispose();if(recordUrl)URL.revokeObjectURL(recordUrl)})
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&cameraSession)stop('页面离开前台，录像中断')})
+window.addEventListener('pagehide',e=>{stop('页面离开前台，录像中断');if(e.persisted)return;modelAbort?.abort();view.dispose();if(recordUrl)URL.revokeObjectURL(recordUrl);if(partialUrl)URL.revokeObjectURL(partialUrl)})
 size();sync()
 if(new URLSearchParams(location.search).has('review'))window.arReview={stats:()=>view.stats()}
