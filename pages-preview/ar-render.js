@@ -1,6 +1,7 @@
 import * as T from 'three'
 import {decode} from './vehicle.js'
 import {makeCelebration,drawCountdownHalo} from './ar-celebration.js'
+import {makeBlessing} from './ar-blessing.js'
 import {coverRect,palmAnchor,phaseAt,scatterDuration,stardustFrame,palmControlFrame,validPalm,finaleMotion} from './ar-logic.js'
 const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v))
 const ease=v=>1-Math.pow(1-clamp(v),3)
@@ -13,13 +14,13 @@ export function createAR(canvas,video){
  const root=new T.Group();scene.add(root)
  let points,created=0,started=null,anchor={x:.5,y:.48},target={...anchor},phase='idle',mirror=false,preview=false,frame=0,now=0,ready=false,countdown=true
  let lastDraw=0,nextDraw=0,samples=0,windowStart=0,fps=0,budget=180000,slow=0,fast=0
- let yaw=.7,pitch=.12,yawTarget=.7,pitchTarget=.12,roll=0,rollTarget=0,zoom=1,zoomTarget=1,digit=0,palmBase=null,glyph=0,disperse=0,titleTurn=0,captionAlpha=0
- const captions=new Map()
+ let yaw=.7,pitch=.12,yawTarget=.7,pitchTarget=.12,roll=0,rollTarget=0,zoom=1,zoomTarget=1,digit=0,palmBase=null,glyph=0,disperse=0,titleTurn=0,captionAlpha=0,wishAlpha=0
   function resize(w,h){
   canvas.width=w;canvas.height=h
   const a=w/h
   camera.left=-2.6*a;camera.right=2.6*a;camera.top=2.6;camera.bottom=-2.6;camera.updateProjectionMatrix()
-  renderer.setSize(w,h,false);captions.clear()
+  renderer.setSize(w,h,false)
+  blessing.material.uniforms.aspect.value=w/h;blessing.material.uniforms.shortSide.value=Math.min(w,h)
   burstFx.material.uniforms.aspect.value=w/h
   burstFx.material.uniforms.shortSide.value=Math.min(w,h)
  }
@@ -130,7 +131,7 @@ export function createAR(canvas,video){
   const p=palmControlFrame(palmBase,s,mirror)
   if(p){yawTarget=p.yaw;pitchTarget=p.pitch;rollTarget=p.roll;zoomTarget=p.zoom}
  }
- function reset(){phase='idle';started=null;digit=0;yaw=yawTarget=.7;pitch=pitchTarget=.12;roll=rollTarget=0;zoom=zoomTarget=1;palmBase=null;glyph=0;disperse=0;titleTurn=0;captionAlpha=0;place({x:.5,y:.48});if(burstFx)burstFx.visible=false}
+ function reset(){phase='idle';started=null;digit=0;yaw=yawTarget=.7;pitch=pitchTarget=.12;roll=rollTarget=0;zoom=zoomTarget=1;palmBase=null;glyph=0;disperse=0;titleTurn=0;captionAlpha=0;wishAlpha=0;if(blessing)blessing.visible=false;place({x:.5,y:.48});if(burstFx)burstFx.visible=false}
  function cameraMode(isMirror,isPreview=false){mirror=isMirror;preview=isPreview}
  function background(w,h){
   ctx.fillStyle='#0a1013';ctx.fillRect(0,0,w,h)
@@ -146,46 +147,22 @@ export function createAR(canvas,video){
    ctx.fillStyle='#9eaeac';ctx.font=Math.round(Math.max(20,w*.032))+'px system-ui';ctx.textAlign='center';ctx.fillText('开启相机，开始拍摄',w/2,h*.5)
   }
  }
- // Two cached sharply readable gold-letter stamps. Tiny bright edge
- // sparkles match the particle numerals without breaking the glyph strokes.
- function captionStamp(value,size,weight){
-  const px=Math.round(size),key=value+'-'+px
-  if(captions.has(key))return captions.get(key)
-  const stamp=document.createElement('canvas'),s=stamp.getContext('2d')
-  const font=weight+' '+px+'px "PingFang SC","Noto Sans CJK SC",sans-serif'
-  s.font=font;stamp.width=Math.ceil(s.measureText(value).width+px*.8);stamp.height=Math.ceil(px*1.8)
-  s.font=font;s.textAlign='center';s.textBaseline='middle'
-  const x=stamp.width/2,y=stamp.height/2
-  s.lineJoin='round';s.strokeStyle='rgba(18,12,8,.82)';s.lineWidth=Math.max(2,px*.065);s.strokeText(value,x,y)
-  s.shadowColor='#ffb23b';s.shadowBlur=px*.15
-  const g=s.createLinearGradient(0,y-px*.5,0,y+px*.5)
-  g.addColorStop(0,'#fffbe8');g.addColorStop(.48,'#ffe5a6');g.addColorStop(1,'#ffbc55')
-  s.fillStyle=g;s.fillText(value,x,y);s.shadowBlur=0
-  // Crisp face and a light dusting on the edges, rather than dense, unreadable particles.
-  s.fillStyle=g;s.fillText(value,x,y)
-  captions.set(key,stamp);return stamp
+ const burstFx=makeCelebration(scene),blessing=makeBlessing(scene)
+ function updateBlessing(w,h,st,fade){
+  const motion=finaleMotion(st.age),short=Math.min(w,h),y=h*.40+short*.225
+  captionAlpha=motion.caption*fade;wishAlpha=motion.wish*fade
+  blessing.visible=captionAlpha>.005
+  const u=blessing.material.uniforms
+  u.gather.value.set(motion.caption,motion.wish);u.fade.value=fade;u.time.value=now
+  if(!blessing.visible)return
+  // Local contrast glow is drawn below the GPU sparks; the words themselves
+  // are exclusively particle geometry, not a text stamp.
+  const g=ctx.createRadialGradient(w*.5,y+short*.04,short*.035,w*.5,y+short*.04,short*.46)
+  g.addColorStop(0,'rgba(12,7,4,'+(.60*captionAlpha)+')')
+  g.addColorStop(.6,'rgba(12,7,4,'+(.29*captionAlpha)+')')
+  g.addColorStop(1,'rgba(12,7,4,0)')
+  ctx.fillStyle=g;ctx.fillRect(w*.5-short*.47,y-short*.30,short*.94,short*.64)
  }
- function drawBlessing(w,h,st,fade){
-  const motion=finaleMotion(st.age),short=Math.min(w,h),yearY=h*.40
-  captionAlpha=motion.caption*fade
-  if(captionAlpha<=.01)return
-  const y=yearY+short*.225
-  const stamp=captionStamp('新 年 快 乐',short*.085,700)
-  const wish=captionStamp('平安顺遂 · 继续出发',short*.049,600)
-  ctx.save();ctx.globalAlpha=captionAlpha
-  // Local contrast curtain, leaving the surrounding fireworks and camera visible.
-  const g=ctx.createRadialGradient(w*.5,y,short*.035,w*.5,y,short*.40)
-  g.addColorStop(0,'rgba(12,7,4,.62)');g.addColorStop(.6,'rgba(12,7,4,.30)');g.addColorStop(1,'rgba(12,7,4,0)')
-  ctx.fillStyle=g;ctx.fillRect(w*.5-short*.42,y-short*.25,short*.84,short*.58)
-  ctx.drawImage(stamp,w*.5-stamp.width*.5,y-stamp.height*.5)
-  ctx.strokeStyle='rgba(255,218,142,.75)';ctx.lineWidth=Math.max(1,short*.0015)
-  const line=short*.13,edge=stamp.width*.5+short*.018
-  for(const sign of [-1,1]){ctx.beginPath();ctx.moveTo(w*.5+sign*edge,y);ctx.lineTo(w*.5+sign*(edge+line),y);ctx.stroke()}
-  ctx.globalAlpha=motion.wish*fade
-  ctx.drawImage(wish,w*.5-wish.width*.5,y+short*.092-wish.height*.5)
-  ctx.restore()
- }
- const burstFx=makeCelebration(scene)
  function draw(ms){
   frame=requestAnimationFrame(draw)
   // Camera and output are 30 FPS. Skip redundant 60/120Hz copies.
@@ -242,8 +219,9 @@ export function createAR(canvas,video){
    root.position.set((anchor.x-.5)*(camera.right-camera.left),(.5-anchor.y)*5.2,0)
    root.rotation.set(pitch,yaw,roll);root.scale.setScalar(Math.min(1,(camera.right-camera.left)/2.8)*.88*zoom)
   }
-  if(root.visible||burstFx.visible){renderer.render(scene,camera);ctx.drawImage(renderer.domElement,0,0,w,h)}
-  if(st?.phase==='fireworks'&&st.age>1.65&&fade>.01)drawBlessing(w,h,st,fade)
+  blessing.visible=false
+  if(st?.phase==='fireworks'&&st.age>1.65&&fade>.01)updateBlessing(w,h,st,fade)
+  if(root.visible||burstFx.visible||blessing.visible){renderer.render(scene,camera);ctx.drawImage(renderer.domElement,0,0,w,h)}
   if(root.visible&&phase==='car'){ctx.save();ctx.translate(anchor.x*w,(anchor.y+.085)*h);ctx.scale(1,.26);ctx.strokeStyle='rgba(255,221,149,'+(.42*fade)+')';ctx.lineWidth=Math.max(1,w*.003);ctx.beginPath();ctx.arc(0,0,w*2.1*root.scale.x/(camera.right-camera.left)*.56,0,Math.PI*2);ctx.stroke();ctx.restore()}
  }
  resize(canvas.width,canvas.height);frame=requestAnimationFrame(draw)
@@ -253,6 +231,6 @@ export function createAR(canvas,video){
  }
  return {resize,setModel,summon,fireworks,cancelCountdown,follow,control,reset,place,cameraMode,transform,
  get phase(){return phase},get ready(){return ready},
- stats(){return {phase,digit,fps,budget,yaw,pitch,roll,zoom,yawTarget,pitchTarget,rollTarget,zoomTarget,glyph,disperse,titleTurn,captionAlpha,burstParticles:burstFx.geometry.attributes.position.count,anchor:{...anchor},target:{...target}}},
- dispose(){cancelAnimationFrame(frame);renderer.dispose();points?.geometry.dispose();points?.material.dispose();burstFx.geometry.dispose();burstFx.material.dispose()}}
+ stats(){return {phase,digit,fps,budget,yaw,pitch,roll,zoom,yawTarget,pitchTarget,rollTarget,zoomTarget,glyph,disperse,titleTurn,captionAlpha,wishAlpha,blessingParticles:blessing.geometry.attributes.position.count,burstParticles:burstFx.geometry.attributes.position.count,anchor:{...anchor},target:{...target}}},
+ dispose(){cancelAnimationFrame(frame);renderer.dispose();points?.geometry.dispose();points?.material.dispose();burstFx.geometry.dispose();burstFx.material.dispose();blessing.geometry.dispose();blessing.material.dispose()}}
 }

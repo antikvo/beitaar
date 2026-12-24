@@ -2,14 +2,22 @@ import {createAR} from './ar-render.js'
 import {makeTrigger,handAction} from './ar-logic.js'
 import {loadModel} from './model-source.js'
 const $=id=>document.getElementById(id),video=$('camera'),canvas=$('output')
-const cars=JSON.parse($('fleet').textContent).filter(c=>c.id.startsWith('r7-'))
-for(const car of cars){const o=document.createElement('option');o.value=car.id;o.textContent=car.full+' · '+car.paints[0][0];$('model').append(o)}
+const cars=JSON.parse($('fleet').textContent)
+for(const brand of ['智界','问界','享界','尊界','尚界']){
+ const group=document.createElement('optgroup');group.label=brand
+ for(const car of cars.filter(c=>c.brand===brand)){
+  const o=document.createElement('option');o.value=car.id;o.textContent=car.full+' · '+car.paints[0][0];group.append(o)
+ }
+ if(group.children.length)$('model').append(group)
+}
 const selected=()=>cars.find(c=>c.id===$('model').value)
+if(cars.some(c=>c.id==='r7-2024'))$('model').value='r7-2024'
 let view
 try{view=createAR(canvas,video)}catch(e){$('status').textContent='此浏览器不支持 WebGL，请使用较新的系统浏览器。';throw e}
 let cameraSession=null,modelAbort=null,loaded=null,recorder=null,recordStream=null,recordUrl=null,recordStarted=0,recTimer=0,recording=false,finalizing=false,live=false,preview=false
 const status=s=>{$('status').textContent=s}
 function sync(){
+ $('summon').textContent='召唤 '+(selected()?.model||'爱车')
  $('start').disabled=!!cameraSession||recording;$('stop').disabled=!cameraSession
  $('facing').disabled=!!cameraSession||recording;$('format').disabled=recording;$('model').disabled=recording
  $('demo').disabled=!!cameraSession||recording
@@ -20,7 +28,7 @@ function sync(){
 async function load(){
  const car=selected()
  if(loaded===car.id)return true
- modelAbort?.abort();const c=new AbortController();modelAbort=c;loaded=null
+ modelAbort?.abort();const c=new AbortController();modelAbort=c;loaded=null;view.reset();sync()
  status('加载 '+car.full+' 粒子模型…')
  try{
   const data=await loadModel(car,c.signal,p=>{if(c===modelAbort)status('加载车型 · '+Math.floor(p*100)+'%')})
@@ -142,7 +150,7 @@ function startRecording(){
    const type=local.mimeType||mime||'video/webm',blob=new Blob(chunks,{type})
    if(!blob.size){status('录像为空，请重新录制');return}
    recordUrl=URL.createObjectURL(blob);const ext=type.includes('mp4')?'mp4':'webm'
-   $('download').href=recordUrl;$('download').download='R7-AR-'+new Date().toISOString().replace(/[:.]/g,'-')+'.'+ext;$('download').hidden=false
+   $('download').href=recordUrl;$('download').download='beitaar-'+(selected()?.id||'car')+'-'+new Date().toISOString().replace(/[:.]/g,'-')+'.'+ext;$('download').hidden=false
    status('录像已完成 · 点击保存录像')
   }
   local.onerror=()=>{stopRecording();status('录像失败，请尝试系统录屏')}
@@ -153,7 +161,7 @@ function startRecording(){
 }
 $('start').onclick=start;$('stop').onclick=stop;$('demo').onclick=demo;$('summon').onclick=()=>summon();$('burst').onclick=()=>{if(preview)fireworks()}
 $('reset').onclick=()=>{view.reset();status('特效已清空 · 重新召唤');sync()}
-$('format').onchange=size;$('model').onchange=()=>{if(live||preview)load()}
+$('format').onchange=size;$('model').onchange=()=>{sync();if(live||preview)load()}
 $('record').onclick=startRecording
 canvas.addEventListener('pointerdown',e=>{if(!preview)return;const r=canvas.getBoundingClientRect();const p={x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height};view.place(p);if(view.phase==='idle')summon(p)})
 document.addEventListener('visibilitychange',()=>{if(document.hidden&&cameraSession)stop()})

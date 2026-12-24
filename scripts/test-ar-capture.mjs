@@ -124,8 +124,10 @@ try{
  const finale=await p.evaluate(()=>arReview.stats())
  assert.equal(finale.glyph,2027)
  assert.ok(finale.burstParticles>20000&&finale.fps>23)
+ assert.ok(finale.blessingParticles>1000&&finale.captionAlpha===1&&finale.wishAlpha===1)
  await p.waitForTimeout(1000)
  assert.equal(await p.evaluate(()=>arReview.stats().titleTurn),2*Math.PI)
+ assert.deepEqual(await p.evaluate(()=>[arReview.stats().captionAlpha,arReview.stats().wishAlpha]),[1,1])
  await p.locator('#output').screenshot({path:out+'/title-hold.png'})
  console.log('PASS stable one-turn year, readable blessing, enhanced GPU bursts',JSON.stringify(finale))
  await p.click('#record')
@@ -147,6 +149,21 @@ try{
  await p.click('#burst')
  assert.equal(await p.evaluate(()=>arReview.stats().phase),'scatter')
  await p.waitForFunction(()=>arReview.stats().phase==='fireworks')
+ // Every one of the existing public showroom point clouds is selectable
+ // and actually reconstructs a model in AR mode.
+ const groups=await p.locator('#model optgroup').evaluateAll(gs=>gs.map(g=>({brand:g.label,ids:[...g.children].map(o=>o.value)})))
+ assert.equal(groups.length,5);assert.equal(groups.flatMap(g=>g.ids).length,22)
+ for(const group of groups){
+  for(const [i,id] of group.ids.entries()){
+   if(await p.locator('#model').inputValue()===id){await p.click('#reset');await p.waitForFunction(()=>!document.querySelector('#summon').disabled)}
+   else {await p.selectOption('#model',id)
+   await p.waitForFunction(()=>document.querySelector('#status').textContent.includes('粒子车就绪')&&!document.querySelector('#summon').disabled)}
+   await p.click('#summon')
+   await p.waitForFunction(()=>arReview.stats().phase==='car')
+   if(i===0){await p.waitForTimeout(1350);await p.locator('#output').screenshot({path:out+'/fleet-'+id+'.png'})}
+   console.log('PASS model',group.brand,id)
+  }
+ }
  assert.deepEqual(errors,[])
  assert.deepEqual(external,[])
  console.log('PASS desktop demo, no unexpected network request, no page errors')

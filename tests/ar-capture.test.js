@@ -70,3 +70,12 @@ test('the year turns exactly once after assembling and holds front-facing',()=>{
  assert.equal(poses[6].tilt,0)
  assert.equal(poses[6].caption,1)
 })
+
+test('each blessing gathers independently and remains completely stationary',()=>{
+ const start=finaleMotion(1.2),first=finaleMotion(2.2),second=finaleMotion(2.9),held=finaleMotion(4.3),later=finaleMotion(6.4)
+ assert.equal(start.caption,0);assert.equal(start.wish,0)
+ assert.ok(first.caption>0&&first.caption<1);assert.equal(first.wish,0)
+ assert.equal(second.caption,1);assert.ok(second.wish>0&&second.wish<1)
+ assert.deepEqual([held.caption,held.wish],[1,1])
+ assert.deepEqual([later.caption,later.wish],[1,1])
+})
